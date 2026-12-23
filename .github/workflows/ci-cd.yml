@@ -244,4 +244,59 @@ jobs:
           name: application
           path: DocumentAI_Web/release/
 
-  # JOB 6 : DEPLOYMENT — laisse a l'equipe / membre charge du deploiement Azure.
+  # ======================================
+  # JOB 6 : CONTINUOUS DEPLOYMENT (Railway)
+  # Deploie exactement le package valide par les jobs precedents.
+  # ======================================
+  deploy:
+    needs: [performance]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ vars.RAILWAY_APP_URL }}
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - name: Download validated application
+        uses: actions/download-artifact@v4
+        with:
+          name: application
+          path: release
+
+      - name: Prepare Railway build files
+        run: |
+          # Railway (Railpack) attend requirements.txt ; torch en version CPU (plus leger).
+          {
+            echo "--extra-index-url https://download.pytorch.org/whl/cpu"
+            cat release/requirements_web.txt
+          } > release/requirements.txt
+          echo "3.11" > release/.python-version
+          ls -la release release/data
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install Railway CLI
+        run: npm install -g @railway/cli
+
+      - name: Deploy to Railway
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+        run: |
+          railway up release \
+            --path-as-root \
+            --no-gitignore \
+            --service "${{ vars.RAILWAY_SERVICE }}" \
+            --ci \
+            --message "CI ${{ github.sha }}"
+
+      - name: Smoke tests
+        env:
+          APP_URL: ${{ vars.RAILWAY_APP_URL }}
+        run: |
+          curl --fail --retry 30 --retry-all-errors --retry-delay 10 "$APP_URL/health"
+          curl --fail "$APP_URL/metrics" > /dev/null
+          echo "Application deployee et operationnelle : $APP_URL"
